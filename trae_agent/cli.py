@@ -29,21 +29,41 @@ def resolve_config_file(config_file: str) -> str:
     """
     Resolve config file with backward compatibility.
     First tries the specified file, then falls back to JSON if YAML doesn't exist.
+    If neither exist, falls back to an `.example` file if present.
     """
     if config_file.endswith(".yaml") or config_file.endswith(".yml"):
         yaml_path = Path(config_file)
         json_path = Path(config_file.replace(".yaml", ".json").replace(".yml", ".json"))
+        yaml_example_path = Path(str(yaml_path) + ".example")
+        json_example_path = Path(str(json_path) + ".example")
         if yaml_path.exists():
             return str(yaml_path)
         elif json_path.exists():
             console.print(f"[yellow]YAML config not found, using JSON config: {json_path}[/yellow]")
             return str(json_path)
+        elif yaml_example_path.exists():
+            console.print(
+                f"[yellow]Config file not found; using example config: {yaml_example_path}[/yellow]"
+            )
+            return str(yaml_example_path)
+        elif json_example_path.exists():
+            console.print(
+                f"[yellow]Config file not found; using example config: {json_example_path}[/yellow]"
+            )
+            return str(json_example_path)
         else:
             console.print(
-                "[red]Error: Config file not found. Please specify a valid config file in the command line option --config-file[/red]"
+                "[red]Error: Config file not found. Provide --config-file, or create trae_config.yaml (e.g. cp trae_config.yaml.example trae_config.yaml).[/red]"
             )
             sys.exit(1)
     else:
+        config_path = Path(config_file)
+        example_path = Path(str(config_path) + ".example")
+        if config_path.exists():
+            return str(config_path)
+        if example_path.exists():
+            console.print(f"[yellow]Config file not found; using example config: {example_path}[/yellow]")
+            return str(example_path)
         return config_file
 
 
@@ -64,6 +84,12 @@ def cli():
 @click.option("--max-steps", help="Maximum number of execution steps", type=int)
 @click.option("--working-dir", "-w", help="Working directory for the agent")
 @click.option("--must-patch", "-mp", is_flag=True, help="Whether to patch the code")
+@click.option("--debug", "-d", is_flag=True, help="Enable debug mode")
+@click.option(
+    "--skills",
+    "-s",
+    help="Comma/space-separated Agent Skills to invoke (or 'all'); discovered under .trae/skills/",
+)
 @click.option(
     "--config-file",
     help="Path to configuration file",
@@ -97,6 +123,8 @@ def run(
     max_steps: int | None = None,
     working_dir: str | None = None,
     must_patch: bool = False,
+    debug: bool = False,
+    skills: str | None = None,
     config_file: str = "trae_config.yaml",
     trajectory_file: str | None = None,
     console_type: str | None = "simple",
@@ -164,7 +192,7 @@ def run(
     if selected_console_type == ConsoleType.RICH and hasattr(cli_console, "set_initial_task"):
         cli_console.set_initial_task(task)
 
-    agent = Agent(agent_type, config, trajectory_file, cli_console)
+    agent = Agent(agent_type, config, trajectory_file, cli_console, skills=skills, debug=debug)
 
     # Change working directory if specified
     if working_dir:
@@ -190,11 +218,12 @@ def run(
             "issue": task,
             "must_patch": "true" if must_patch else "false",
             "patch_path": patch_path,
+            "debug": "true" if debug else "false",
         }
 
         # Set up agent context for rich console if applicable
         if selected_console_type == ConsoleType.RICH and hasattr(cli_console, "set_agent_context"):
-            cli_console.set_agent_context(agent, config.trae_agent, config_file, trajectory_file)
+            cli_console.set_agent_context(agent, config.trae_agent, config_file, trajectory_file, skills, debug)
 
         # Agent will handle starting the appropriate console
         _ = asyncio.run(agent.run(task, task_args))
@@ -238,6 +267,11 @@ def run(
     help="Type of agent to use (trae_agent)",
     default="trae_agent",
 )
+@click.option(
+    "--skills",
+    help="Comma/space-separated Agent Skills to invoke (or 'all'); discovered under .trae/skills/",
+)
+@click.option("--debug", is_flag=True, help="Enable debug mode")
 def interactive(
     provider: str | None = None,
     model: str | None = None,
@@ -248,6 +282,8 @@ def interactive(
     trajectory_file: str | None = None,
     console_type: str | None = "simple",
     agent_type: str | None = "trae_agent",
+    skills: str | None = None,
+    debug: bool = False,
 ):
     """
     This function starts an interactive session with Trae Agent.
@@ -291,7 +327,7 @@ def interactive(
         sys.exit(1)
 
     # Create agent
-    agent = Agent(agent_type, config, trajectory_file, cli_console)
+    agent = Agent(agent_type, config, trajectory_file, cli_console, skills, debug)
 
     # Get the actual trajectory file path (in case it was auto-generated)
     trajectory_file = agent.trajectory_file
@@ -300,14 +336,14 @@ def interactive(
     if selected_console_type == ConsoleType.SIMPLE:
         asyncio.run(
             _run_simple_interactive_loop(
-                agent, cli_console, trae_agent_config, config_file, trajectory_file
+                agent, cli_console, trae_agent_config, config_file, trajectory_file, skills, debug
             )
         )
     else:
         # For rich console, start the textual app which handles interaction
         asyncio.run(
             _run_rich_interactive_loop(
-                agent, cli_console, trae_agent_config, config_file, trajectory_file
+                agent, cli_console, trae_agent_config, config_file, trajectory_file, skills, debug
             )
         )
 
@@ -318,6 +354,8 @@ async def _run_simple_interactive_loop(
     trae_agent_config: TraeAgentConfig,
     config_file: str,
     trajectory_file: str | None,
+    skills: str | None = None,
+    debug: bool = False,
 ):
     """Run the interactive loop for simple console."""
     while True:
@@ -363,7 +401,9 @@ async def _run_simple_interactive_loop(
                 continue
 
             # Set up trajectory recording for this task
-            console.print(f"[blue]Trajectory will be saved to: {trajectory_file}[/blue]")
+            if trajectory_file:
+                agent.set_trajectory_file(trajectory_file)
+                console.print(f"[blue]Trajectory will be saved to: {trajectory_file}[/blue]")
 
             task_args = {
                 "project_path": working_dir,
@@ -399,11 +439,14 @@ async def _run_rich_interactive_loop(
     trae_agent_config: TraeAgentConfig,
     config_file: str,
     trajectory_file: str | None,
+    skills: str | None = None,
+    debug: bool = False,
+
 ):
     """Run the interactive loop for rich console."""
     # Set up the agent in the rich console so it can handle task execution
     if hasattr(cli_console, "set_agent_context"):
-        cli_console.set_agent_context(agent, trae_agent_config, config_file, trajectory_file)
+        cli_console.set_agent_context(agent, trae_agent_config, config_file, trajectory_file, skills, debug)
 
     # Start the console UI - this will handle the entire interaction
     await cli_console.start()
@@ -496,6 +539,60 @@ Using default settings and environment variables.""",
         provider_table.add_row("Top K", str(trae_agent_config.model.top_k))
 
     console.print(provider_table)
+
+
+@cli.command()
+@click.option("--debug", is_flag=True, help="Enable debug mode")
+@click.option(
+    "--config-file",
+    help="Path to configuration file",
+    default="trae_config.yaml",
+    envvar="TRAE_CONFIG_FILE",
+)
+def debug(debug: bool, config_file: str):
+    """Debug the agent configuration and environment."""
+    console.print(Panel("Debugging Trae Agent...", title="Debug", border_style="blue"))
+
+    # Check Python Version
+    import platform
+
+    console.print(f"Python Version: {platform.python_version()}")
+
+    # Check Config File
+    config_file = resolve_config_file(config_file)
+    if os.path.exists(config_file):
+        console.print(f"[green]Config file found: {config_file}[/green]")
+        try:
+            config = Config.create(config_file=config_file)
+            console.print("[green]Config file is valid.[/green]")
+
+            if config.trae_agent:
+                # Check Provider
+                provider_config = config.trae_agent.model.model_provider
+                console.print(f"Provider: {provider_config.provider}")
+
+                if provider_config.api_key:
+                    console.print(f"[green]API Key for {provider_config.provider} is set.[/green]")
+                else:
+                    console.print(
+                        f"[yellow]API Key for {provider_config.provider} is NOT set.[/yellow]"
+                    )
+            else:
+                console.print("[red]trae_agent configuration missing.[/red]")
+
+        except Exception as e:
+            console.print(f"[red]Error loading config: {e}[/red]")
+    else:
+        console.print(f"[red]Config file not found: {config_file}[/red]")
+
+    # Check Environment Variables
+    console.print("\n[bold]Environment Variables:[/bold]")
+    env_vars = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"]
+    for var in env_vars:
+        if os.environ.get(var):
+            console.print(f"{var}: [green]Set[/green]")
+        else:
+            console.print(f"{var}: [yellow]Not Set[/yellow]")
 
 
 @cli.command()

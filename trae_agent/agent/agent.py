@@ -18,10 +18,14 @@ class Agent:
         config: Config,
         trajectory_file: str | None = None,
         cli_console: CLIConsole | None = None,
+        skills: str | None = None,
+        debug: bool = False,
     ):
         if isinstance(agent_type, str):
             agent_type = AgentType(agent_type)
         self.agent_type: AgentType = agent_type
+        self.skills: str | None = skills
+        self.debug: bool = debug
 
         # Set up trajectory recording
         if trajectory_file is not None:
@@ -40,7 +44,7 @@ class Agent:
 
                 self.agent_config: AgentConfig = config.trae_agent
 
-                self.agent: TraeAgent = TraeAgent(self.agent_config)
+                self.agent: TraeAgent = TraeAgent(self.agent_config, skills=skills, debug=debug)
                 self.agent.set_cli_console(cli_console)
 
         if cli_console:
@@ -49,6 +53,11 @@ class Agent:
             else:
                 cli_console.set_lakeview(None)
 
+        self.agent.set_trajectory_recorder(self.trajectory_recorder)
+
+    def set_trajectory_file(self, trajectory_file: str) -> None:
+        self.trajectory_file = trajectory_file
+        self.trajectory_recorder = TrajectoryRecorder(trajectory_file)
         self.agent.set_trajectory_recorder(self.trajectory_recorder)
 
     async def run(
@@ -65,6 +74,10 @@ class Agent:
             await self.agent.initialise_mcp()
 
         if self.agent.cli_console:
+            skills_value = self.skills or ""
+            if hasattr(self.agent, "invoked_skills") and getattr(self.agent, "invoked_skills"):
+                invoked = getattr(self.agent, "invoked_skills")
+                skills_value = ", ".join([s.name for s in invoked])
             task_details = {
                 "Task": task,
                 "Model Provider": self.agent_config.model.model_provider.provider,
@@ -72,6 +85,8 @@ class Agent:
                 "Max Steps": str(self.agent_config.max_steps),
                 "Trajectory File": self.trajectory_file,
                 "Tools": ", ".join([tool.name for tool in self.agent.tools]),
+                "Skills": skills_value,
+                "Debug": "true" if self.debug else "false",
             }
             if extra_args:
                 for key, value in extra_args.items():

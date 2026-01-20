@@ -5,7 +5,7 @@
 
 import asyncio
 import os
-from typing import override
+from typing_extensions import override
 
 from rich.panel import Panel
 from rich.text import Text
@@ -265,6 +265,9 @@ class RichConsoleApp(App[None]):
 
     def log_agent_step(self, agent_step: AgentStep):
         """Log an agent step to the execution log."""
+        if not self.debug:
+            return
+
         color, _ = AGENT_STATE_INFO.get(agent_step.state, ("white", "❓"))
 
         # Create step display
@@ -337,14 +340,18 @@ class RichCLIConsole(CLIConsole):
 
         if agent_execution:
             self.agent_execution = agent_execution
-            if self.app and self.app.token_display:
+            if self.app and self.app.token_display and self.debug:
                 self.app.token_display.update_tokens(agent_execution)
 
     @override
     def print_task_details(self, details: dict[str, str]):
         """Print initial task configuration details."""
-        if self.app and self.app.execution_log:
+        if self.app and self.app.execution_log and self.debug:      
             content = "\n".join([f"[bold]{key}:[/bold] {value}" for key, value in details.items()])
+            if self.skills:
+                content += f"\n[bold]Skills:[/bold] {self.skills}"
+            if self.debug:
+                content += f"\n[bold]Debug:[/bold] {self.debug}"
             _ = self.app.execution_log.write(
                 Panel(content, title="Task Details", border_style="blue")
             )
@@ -352,7 +359,7 @@ class RichCLIConsole(CLIConsole):
     @override
     def print(self, message: str, color: str = "blue", bold: bool = False):
         """Print a message to the console."""
-        if self.app and self.app.execution_log:
+        if self.app and self.app.execution_log and self.debug:
             formatted_message = f"[bold]{message}[/bold]" if bold else message
             formatted_message = f"[{color}]{formatted_message}[/{color}]"
             _ = self.app.execution_log.write(formatted_message)
@@ -376,12 +383,14 @@ class RichCLIConsole(CLIConsole):
         if self.app:
             _ = self.app.exit()
 
-    def set_agent_context(self, agent, trae_agent_config, config_file, trajectory_file) -> None:
+    def set_agent_context(self, agent, trae_agent_config, config_file, trajectory_file, skills, debug: bool = False) -> None:
         """Set the agent context for task execution in interactive mode."""
         self.agent = agent
         self.trae_agent_config = trae_agent_config
         self.config_file = config_file
         self.trajectory_file = trajectory_file
+        self.skills = skills
+        self.debug = debug
 
     def set_initial_task(self, task: str):
         """Set the initial task for RUN mode."""

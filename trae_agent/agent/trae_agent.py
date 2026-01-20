@@ -6,12 +6,14 @@
 import asyncio
 import contextlib
 import os
+import re
 import subprocess
-from typing import override
+from typing_extensions import override
 
 from trae_agent.agent.agent_basics import AgentError, AgentExecution
 from trae_agent.agent.base_agent import BaseAgent
 from trae_agent.prompt.agent_prompt import TRAE_AGENT_SYSTEM_PROMPT
+from trae_agent.skills import SkillMetadata, discover_skills, render_available_skills_xml
 from trae_agent.tools import tools_registry
 from trae_agent.tools.base import Tool, ToolExecutor, ToolResult
 from trae_agent.utils.config import MCPServerConfig, TraeAgentConfig
@@ -30,7 +32,7 @@ TraeAgentToolNames = [
 class TraeAgent(BaseAgent):
     """Trae Agent specialized for software engineering tasks."""
 
-    def __init__(self, trae_agent_config: TraeAgentConfig):
+    def __init__(self, trae_agent_config: TraeAgentConfig, skills: str | None = None, debug: bool = False):
         """Initialize TraeAgent.
 
         Args:
@@ -51,7 +53,48 @@ class TraeAgent(BaseAgent):
         )
         self.mcp_tools: list[Tool] = []
         self.mcp_clients: list[MCPClient] = []  # Keep track of MCP clients for cleanup
+        self.discovered_skills: list[SkillMetadata] = []
+        self.available_skills_prompt: str = ""
+        self.requested_skill_names: list[str] = self._parse_skill_names(skills)
+        self.invoked_skills: list[SkillMetadata] = []
         super().__init__(agent_config=trae_agent_config)
+
+    def _parse_skill_names(self, skills_arg: str | None) -> list[str]:
+        if not skills_arg:
+            return []
+        tokens = [t.strip() for t in re.split(r"[,\s]+", skills_arg) if t.strip()]
+        return tokens
+
+    def _render_invoked_skills_prompt(self, skills: list[SkillMetadata]) -> str:
+        if not skills:
+            return ""
+
+        parts: list[str] = ["<invoked_skills>"]
+        for skill in skills:
+            try:
+                text = skill.location.read_text(encoding="utf-8")
+            except Exception:
+                text = ""
+
+            parts.extend(
+                [
+                    "  <skill>",
+                    "    <name>",
+                    f"      {skill.name}",
+                    "    </name>",
+                    "    <location>",
+                    f"      {skill.location}",
+                    "    </location>",
+                    "    <instructions>",
+                    "```markdown",
+                    text.rstrip(),
+                    "```",
+                    "    </instructions>",
+                    "  </skill>",
+                ]
+            )
+        parts.append("</invoked_skills>")
+        return "\n".join(parts)
 
     async def initialise_mcp(self):
         """Async factory to create and initialize TraeAgent."""
@@ -111,7 +154,6 @@ class TraeAgent(BaseAgent):
         self._tool_caller: ToolExecutor = ToolExecutor(self._tools)
 
         self._initial_messages: list[LLMMessage] = []
-        self._initial_messages.append(LLMMessage(role="system", content=self.get_system_prompt()))
 
         user_message = ""
         if not extra_args:
@@ -120,6 +162,38 @@ class TraeAgent(BaseAgent):
             raise AgentError("Project path is required")
 
         self.project_path = extra_args.get("project_path", "")
+
+        discovery = discover_skills(self.project_path)
+        self.discovered_skills = discovery.skills
+        self.available_skills_prompt = render_available_skills_xml(self.discovered_skills)
+
+        if self.requested_skill_names:
+            requested_set = set(self.requested_skill_names)
+            if "all" in requested_set:
+                self.invoked_skills = list(self.discovered_skills)
+            else:
+                by_name = {s.name: s for s in self.discovered_skills}
+                missing = [name for name in self.requested_skill_names if name not in by_name]
+                if missing:
+                    raise AgentError(
+                        "Unknown skills: "
+                        + ", ".join(missing)
+                        + ". Available: "
+                        + ", ".join(sorted(by_name.keys()))
+                    )
+                self.invoked_skills = [by_name[name] for name in self.requested_skill_names]
+        else:
+            self.invoked_skills = []
+
+        system_prompt = self.get_system_prompt()
+        if self.available_skills_prompt:
+            system_prompt = system_prompt.rstrip() + "\n\n" + self.available_skills_prompt + "\n"
+
+        invoked_prompt = self._render_invoked_skills_prompt(self.invoked_skills)
+        if invoked_prompt:
+            system_prompt = system_prompt.rstrip() + "\n\n" + invoked_prompt + "\n"
+        self._initial_messages.append(LLMMessage(role="system", content=system_prompt))
+
         user_message += f"[Project root path]:\n{self.project_path}\n\n"
 
         if "issue" in extra_args:

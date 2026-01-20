@@ -4,9 +4,10 @@
 """Google Gemini API client wrapper with tool integration."""
 
 import json
+import os
 import traceback
 import uuid
-from typing import override
+from typing_extensions import override
 
 from google import genai
 from google.genai import types
@@ -24,9 +25,15 @@ class GoogleClient(BaseLLMClient):
     def __init__(self, model_config: ModelConfig):
         super().__init__(model_config)
 
+        if not self.api_key:
+            self.api_key = os.environ.get("GOOGLE_API_KEY", "")
+        if not self.api_key:
+            raise ValueError("GOOGLE_API_KEY is required for Google Gemini")
+
         self.client = genai.Client(api_key=self.api_key)
         self.message_history: list[types.Content] = []
         self.system_instruction: str | None = None
+        self.debug: bool = False
 
     @override
     def set_chat_history(self, messages: list[LLMMessage]) -> None:

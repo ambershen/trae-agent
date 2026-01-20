@@ -11,7 +11,8 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, override
+from typing import Any
+from typing_extensions import override
 
 
 # data class for model parameters
